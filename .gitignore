@@ -9,6 +9,8 @@ dist/
 # Local files that hold session keys, server details or device state
 config*.toml
 !config.example.toml
+rf.toml
+*.cs8
 *.state.json*
 region_*.toml
 reports/

@@ -137,6 +137,142 @@ A large plan takes a while: 55 runs of 10 packets take about 53 minutes. The
 dry run prints an estimate. Region files are ignored by git, as they may contain
 broker credentials.
 
+## Test real gateways with a HackRF
+
+`lorawan-rf` transmits real FSK (DR7) uplinks with a HackRF One and checks on
+the server's MQTT broker which gateways received them. Only transmit where you
+are allowed to, with an antenna fitted.
+
+```sh
+sudo apt install hackrf
+pip install '.[rf]'
+cp rf.example.toml rf.toml    # broker, frequencies, gateways
+```
+
+Put a PortaPack in HackRF mode, check it with `hackrf_info`, and place it a few
+metres from the gateway.
+
+| Command | Does |
+|---|---|
+| `lorawan-rf watch` | Shows gateway traffic. Transmits nothing |
+| `lorawan-rf build` | Writes the IQ file. Transmits nothing |
+| `lorawan-rf run --freq 922.5 --packets 1` | First check with one packet |
+| `lorawan-rf sweep --freq 922.5 --gains 10 20 30` | Searches frequency offset and gain |
+| `lorawan-rf run` | Scores every gateway; report in `reports/` |
+
+A packet counts for a gateway only if the gateway reports the identical frame as
+FSK 50000 at the transmitted frequency. A gateway has one FSK demodulator per
+concentrator, so set its frequency in `fsk_hz`. Do not run `lorawan-probe` at
+the same time: both use the same frame counter.
+
+| Result | Meaning |
+|---|---|
+| `PASS` | At least `pass_ratio` of the packets received |
+| `PARTIAL` | Fewer, but some |
+| `FAIL` | Nothing, although the gateway was online and another one received |
+| `INCONCLUSIVE` | Gateway silent, MQTT dropped, or nobody received anything |
+| `INFO` | Not this gateway's FSK frequency |
+
+If nothing is received, check the gateway's FSK channel, then raise the TX
+gain (the default of 20 may be too low, see below), then try `sweep` for a
+frequency error.
+
+`lorawan-rf run`, `sweep` and `watch` need a ChirpStack MQTT broker. For a
+gateway on another server, such as The Things Network (TTN), `build` writes the
+IQ file but there is no automatic scoring: see the pitfalls below.
+
+### FSK parameters (LoRaWAN DR7, EU868)
+
+A transceiver (SX126x, SX127x, LR11xx or an SDR) needs all of these to match.
+
+| Parameter | Value |
+|---|---|
+| Frequency | 868.8 MHz (the usual EU868 FSK channel) |
+| Modulation | 2-GFSK, BT = 1.0 |
+| Bit rate | 50 kbit/s |
+| Frequency deviation | ±25 kHz |
+| Receive bandwidth (end device) | 50 kHz single-sided, AFC 83.333 kHz |
+| Gateway channel bandwidth | 125 kHz |
+| Preamble | 5 bytes of `0xAA` |
+| Sync word | 3 bytes: `C1 94 C1` |
+| Packet format | Variable length with a 1 byte length field, no address filtering |
+| Bit order | Most significant bit first |
+| CRC | 2 bytes, CCITT: polynomial `0x1021`, initial value `0x1D0F`, inverted, sent high byte first |
+| CRC covers | Length byte and PHY payload |
+| Whitening | PN9 (x^9 + x^5 + 1), seed `0x1FF`; the sequence starts `FF 87 B8 59` |
+| Whitening covers | Length byte, PHY payload and CRC; not the preamble or sync word |
+
+```
+| AA AA AA AA AA | C1 94 C1 | length | PHY payload | CRC |
+                            |<--------- whitened -------->|
+```
+
+A 20 byte PHY payload makes a 31 byte frame, about 5 ms on air.
+
+Where LoRaMac-node sets them:
+
+| Part | Place |
+|---|---|
+| EU868 DR7 values | `RegionEU868.c`: `RegionEU868TxConfig` and `RegionEU868RxConfig` |
+| SX126x | `radio/sx126x/radio.c`: FSK branches of `RadioSetTxConfig` and `RadioSetRxConfig`; CRC values in `sx126x.c` and `sx126x.h` |
+| SX1276 | `boards/sx1276-board.h`: `RegSyncConfig = 0x12`, `RegSyncValue1..3 = C1 94 C1`, `RegPacketConfig1 = 0xD8`; the rest in `SX1276SetTxConfig` |
+
+The SX126x driver sets BT = 1.0. No shaping setting was found in the SX1276
+driver. The gateway channel bandwidth comes from the EU868 `global_conf.json`
+of [packet_forwarder](https://github.com/Lora-net/packet_forwarder).
+
+### Verified on hardware
+
+HackRF One (amplifier off, no frequency correction) to an indoor EU868 gateway
+running Basics Station on TTN, 868.8 MHz, December 2026. Received frames were
+identical to the frames sent.
+
+| TX VGA gain | Received | Gateway RSSI |
+|---|---|---|
+| 15 | 0/10 | - |
+| 25 | 0/10 | - |
+| 35 | 3/10 | -112 to -111 dBm |
+| 47 | 10/10 | -104 dBm |
+
+The first gain 15 packet was sent just before the exported log begins. These
+figures describe one bench setup, not the sensitivity of the gateway. The
+signal was weak for a short distance; the cause was not found. FSK downlink and
+AS923 reception are not verified.
+
+### Bugs found
+
+| Bug | Effect | Status |
+|---|---|---|
+| The default whitening was `pn9` (`FF E1 1D 9A`), the wrong bit order | The gateway could not accept any frame sent with the default | Fixed: the default is now `pn9-reversed` |
+
+All saved AS923 runs made before this fix used `pn9`. They say nothing about
+whether those gateways support FSK: run them again.
+
+### Pitfalls and notes
+
+- **Whitening is not in the driver code.** LoRaMac-node enables it and, for
+  SX126x and LR1110, writes the seed. The chip generates the sequence, so the
+  same polynomial and seed can be read in two bit orders.
+- **Round-trip tests cannot find such an error.** Encoder and test decoder
+  share the assumption. Only a real receiver can confirm it.
+- **A wrong setting gives silence.** A gateway normally drops a frame with a
+  bad CRC, so nothing says which parameter is wrong.
+- **A weak link looks like a wrong setting.** A few lost or received packets
+  prove little. Compare several gains with at least 10 packets each.
+- **`sweep` sends one packet per step by default** and writes no report. Use
+  `--packets` when the link is weak, and keep its output.
+- **RSSI near the limit.** Only the strongest packets get through, so the
+  readings can look constant. Change the gain before judging them.
+- **TTN without MQTT scoring.** Open the gateway's Live data page before
+  transmitting, export it afterwards and compare the raw payloads. Check that
+  the export starts before the first packet.
+- **Foreign DevAddr on TTN.** A test frame whose DevAddr is not from TTN still
+  shows in Live data, and TTN may forward it to Packet Broker. Send test data
+  only.
+- **Duty cycle.** LoRaMac-node limits 868.7 to 869.2 MHz to 0.1 %: about one
+  5 ms packet every 5 s. `lorawan-rf` does not enforce this.
+- **Frame counter.** Every transmission uses one, including each sweep step.
+
 ## Reference
 
 ### Command line

@@ -1,0 +1,27 @@
+# Copy to rf.toml and edit. The file may hold a broker password: keep it private.
+
+device_config = "config.toml"   # lorawan-probe config: device keys and frame counter
+pass_ratio = 0.8                # share of packets a gateway must receive to PASS
+
+[mqtt]
+host = "mqtt.example.com"
+port = 1883
+username = ""                   # empty: anonymous
+password = ""
+tls = false
+topic_prefix = "as923_2"        # the region prefix of the gateway topics
+
+[tx]
+frequencies_hz = [922500000, 922700000]
+gain = 20                       # HackRF TX VGA gain, 0 to 47 dB; the amplifier stays off
+ppm = 0.0                       # frequency correction
+packets = 10                    # per frequency
+interval_s = 5
+whitening = "pn9-reversed"      # or "pn9"
+
+# One block per gateway to judge. Leave fsk_hz empty if unknown.
+# Without any block, every gateway seen on the broker is judged.
+[[gateway]]
+eui = "0102030405060708"
+label = "model / forwarder"
+fsk_hz = [922500000]

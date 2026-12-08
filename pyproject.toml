@@ -13,6 +13,7 @@ requires-python = ">=3.11"
 dependencies = ["cryptography>=41"]
 
 [project.optional-dependencies]
+rf = ["numpy>=1.26", "paho-mqtt>=2", "chirpstack-api>=4"]
 dev = ["pytest>=8"]
 
 [project.urls]
@@ -20,9 +21,10 @@ Repository = "https://github.com/nguyenmanhthao996tn/lorawan-probe"
 
 [project.scripts]
 lorawan-probe = "lorawan_probe.cli:main"
+lorawan-rf = "lorawan_probe.rf.cli:main"
 
 [tool.setuptools]
-packages = ["lorawan_probe"]
+packages = ["lorawan_probe", "lorawan_probe.rf"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
